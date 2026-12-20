@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { blink } from '@/blink/client'
-import type { CustomersRow, OrderItemsRow, OrdersRow, ProductsRow, SuppliersRow } from '@/lib/db-types'
+import type { CollectionsRow, CustomersRow, OrderItemsRow, OrdersRow, ProductsRow, SupplierDuesRow, SuppliersRow } from '@/lib/db-types'
 import { BlinkClientBoundary } from '@/components/BlinkClientBoundary'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -16,12 +16,14 @@ export const Route = createFileRoute('/app/')({
 })
 
 type Role = 'admin' | 'supplier' | 'grocery'
-type Section = 'overview' | 'products' | 'orders' | 'customers' | 'suppliers' | 'inventory' | 'reports'
+type Section = 'overview' | 'products' | 'orders' | 'customers' | 'suppliers' | 'inventory' | 'collections' | 'dues' | 'reports'
 
 type MenuItem = { id: Section; label: string; icon: typeof LayoutDashboard }
 const adminMenu: MenuItem[] = [
   { id: 'overview', label: 'الرئيسية', icon: LayoutDashboard },
   { id: 'orders', label: 'الطلبات والمبيعات', icon: ClipboardList },
+  { id: 'collections', label: 'التحصيلات والمديونيات', icon: ArrowDownLeft },
+  { id: 'dues', label: 'العمولات والمستحقات', icon: Wallet },
   { id: 'products', label: 'المنتجات والأصناف', icon: ShoppingBasket },
   { id: 'inventory', label: 'المخزون', icon: Boxes },
   { id: 'customers', label: 'البقالات والعملاء', icon: Users },
@@ -52,6 +54,8 @@ const ordersDb = blink.db.table<OrdersRow>('orders')
 const customersDb = blink.db.table<CustomersRow>('customers')
 const suppliersDb = blink.db.table<SuppliersRow>('suppliers')
 const itemsDb = blink.db.table<OrderItemsRow>('order_items')
+const collectionsDb = blink.db.table<CollectionsRow>('collections')
+const supplierDuesDb = blink.db.table<SupplierDuesRow>('supplier_dues')
 
 function DistributionApp() {
   const [user, setUser] = useState<{ id: string; email?: string; displayName?: string } | null>(null)
@@ -62,6 +66,8 @@ function DistributionApp() {
   const [orders, setOrders] = useState<OrdersRow[]>([])
   const [customers, setCustomers] = useState<CustomersRow[]>([])
   const [suppliers, setSuppliers] = useState<SuppliersRow[]>([])
+  const [collections, setCollections] = useState<CollectionsRow[]>([])
+  const [supplierDues, setSupplierDues] = useState<SupplierDuesRow[]>([])
   const [query, setQuery] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -85,7 +91,9 @@ function DistributionApp() {
       ordersDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
       customersDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
       suppliersDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
-    ]).then(([p, o, c, s]) => { if (active) { setProducts(p); setOrders(o); setCustomers(c); setSuppliers(s) } })
+      collectionsDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
+      supplierDuesDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
+    ]).then(([p, o, c, s, col, dues]) => { if (active) { setProducts(p); setOrders(o); setCustomers(c); setSuppliers(s); setCollections(col); setSupplierDues(dues) } })
       .catch((error: Error) => toast.error('تعذر تحميل البيانات', { description: error.message }))
     return () => { active = false }
   }, [user])
@@ -94,7 +102,8 @@ function DistributionApp() {
   const lowStock = products.filter(item => Number(item.stock) <= Number(item.minStock))
   const totalSales = orders.reduce((sum, item) => sum + Number(item.total), 0)
   const totalDue = customers.reduce((sum, item) => sum + Number(item.balance), 0)
-  const supplierDue = suppliers.reduce((sum, item) => sum + Number(item.balance), 0)
+  const collectedTotal = collections.reduce((sum, item) => sum + Number(item.amount), 0)
+  const supplierDue = supplierDues.filter(item => item.status !== 'مدفوع').reduce((sum, item) => sum + Number(item.amount), 0) + suppliers.reduce((sum, item) => sum + Number(item.balance), 0)
   const filteredProducts = useMemo(() => products.filter(item => `${item.name} ${item.sku} ${item.category}`.toLowerCase().includes(query.toLowerCase())), [products, query])
   const title = menu.find(item => item.id === section)?.label ?? 'الرئيسية'
   const canManage = role === 'admin'
@@ -108,13 +117,15 @@ function DistributionApp() {
 
   async function reloadData() {
     if (!user) return
-    const [p, o, c, s] = await Promise.all([
+    const [p, o, c, s, col, dues] = await Promise.all([
       productsDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
       ordersDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
       customersDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
       suppliersDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
+      collectionsDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
+      supplierDuesDb.list({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } }),
     ])
-    setProducts(p); setOrders(o); setCustomers(c); setSuppliers(s)
+    setProducts(p); setOrders(o); setCustomers(c); setSuppliers(s); setCollections(col); setSupplierDues(dues)
   }
 
   async function addProduct(event: FormEvent<HTMLFormElement>) {
@@ -173,6 +184,41 @@ function DistributionApp() {
     finally { setBusy(false) }
   }
 
+  async function addCollection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!user || !canManage) return toast.error('هذه العملية متاحة لمدير النظام في وضع التجربة')
+    const data = new FormData(event.currentTarget)
+    const customerId = String(data.get('customerId') || '')
+    const customer = customers.find(item => item.id === customerId)
+    const amount = Number(data.get('amount'))
+    if (!customer || amount <= 0) return toast.error('اختر بقالة وأدخل مبلغاً صحيحاً')
+    setBusy(true)
+    try {
+      await collectionsDb.create({ userId: user.id, customerId: customer.id, customerName: customer.name, amount, paymentMethod: String(data.get('paymentMethod') || 'نقدي'), notes: String(data.get('notes') || '') })
+      await customersDb.update(customer.id, { balance: Math.max(0, Number(customer.balance) - amount) })
+      await reloadData(); setShowForm(false); toast.success('تم تسجيل التحصيل وتحديث مديونية البقالة')
+    } catch (error) { toast.error('تعذر تسجيل التحصيل', { description: error instanceof Error ? error.message : 'حدث خطأ غير متوقع' }) }
+    finally { setBusy(false) }
+  }
+
+  async function addSupplierDue(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!user || !canManage) return toast.error('هذه العملية متاحة لمدير النظام في وضع التجربة')
+    const data = new FormData(event.currentTarget)
+    const supplierId = String(data.get('supplierId') || '')
+    const supplier = suppliers.find(item => item.id === supplierId)
+    const amount = Number(data.get('amount'))
+    if (!supplier || amount <= 0) return toast.error('اختر مورداً وأدخل مبلغاً صحيحاً')
+    setBusy(true)
+    try {
+      const status = String(data.get('status') || 'مستحق')
+      await supplierDuesDb.create({ userId: user.id, supplierId: supplier.id, supplierName: supplier.name, orderId: null, amount, status, notes: String(data.get('notes') || '') })
+      if (status !== 'مدفوع') await suppliersDb.update(supplier.id, { balance: Number(supplier.balance) + amount })
+      await reloadData(); setShowForm(false); toast.success('تم حفظ المستحق في قاعدة البيانات')
+    } catch (error) { toast.error('تعذر حفظ المستحق', { description: error instanceof Error ? error.message : 'حدث خطأ غير متوقع' }) }
+    finally { setBusy(false) }
+  }
+
   if (authLoading) return <div className="grid min-h-dvh place-items-center" dir="rtl"><div className="size-8 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>
   if (!user) return <LoginCard />
   if (!role) return <RolePicker userName={user.displayName || user.email || 'حساب الموفر'} onChoose={chooseRole} onLogout={() => blink.auth.logout()} />
@@ -190,14 +236,16 @@ function DistributionApp() {
         <header className="sticky top-10 z-20 flex h-[72px] items-center justify-between border-b border-border/70 bg-background/90 px-4 backdrop-blur-md md:px-8"><div><div className="text-xs text-muted-foreground">الموفر <span className="mx-1">/</span> {roleInfo[role].label}</div><div className="mt-1 font-semibold">{title}</div></div><div className="flex items-center gap-2"><button onClick={() => setRole(null)} className="flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-2 text-[11px] font-medium text-muted-foreground hover:border-primary/40 hover:text-primary sm:gap-2 sm:px-3 sm:text-xs"><ArrowLeft className="size-3.5" /> <span className="sm:hidden">تبديل الدور</span><span className="hidden sm:inline">تبديل نوع الحساب</span></button><button onClick={() => blink.auth.logout()} className="grid size-10 place-items-center rounded-xl border border-border bg-card text-muted-foreground hover:text-foreground md:hidden" aria-label="تسجيل الخروج"><LogOut className="size-4" /></button></div></header>
         <nav aria-label="أقسام النظام" className="sticky top-[82px] z-10 flex gap-2 overflow-x-auto border-b border-border bg-background px-4 py-2 md:hidden">{menu.map(item => <button key={item.id} onClick={() => { setSection(item.id); setShowForm(false) }} className={`shrink-0 rounded-full px-3 py-2 text-xs font-medium ${section === item.id ? 'bg-primary text-primary-foreground' : 'bg-secondary text-secondary-foreground'}`}>{item.label}</button>)}</nav>
         <div className="mx-auto max-w-[1440px] p-4 sm:p-6 lg:p-8">
-          <div className="mb-7 flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-sm font-medium text-primary">{roleInfo[role].label}</p><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{section === 'overview' ? roleInfo[role].title : title}</h1><p className="mt-2 text-sm text-muted-foreground">{roleInfo[role].detail}</p></div>{canManage && section !== 'overview' && section !== 'reports' && <Button onClick={() => setShowForm(v => !v)} className="gap-2"><Plus className="size-4" />{section === 'products' || section === 'inventory' ? 'إضافة صنف' : section === 'customers' ? 'إضافة بقالة' : section === 'suppliers' ? 'إضافة مورد' : 'طلب جديد'}</Button>}{role === 'grocery' && section === 'orders' && <Button onClick={() => setShowForm(v => !v)} className="gap-2"><Plus className="size-4" />طلب جديد</Button>}</div>
+          <div className="mb-7 flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-sm font-medium text-primary">{roleInfo[role].label}</p><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{section === 'overview' ? roleInfo[role].title : title}</h1><p className="mt-2 text-sm text-muted-foreground">{roleInfo[role].detail}</p></div>{canManage && section !== 'overview' && section !== 'reports' && <Button onClick={() => setShowForm(v => !v)} className="gap-2"><Plus className="size-4" />{section === 'products' || section === 'inventory' ? 'إضافة صنف' : section === 'customers' ? 'إضافة بقالة' : section === 'suppliers' ? 'إضافة مورد' : section === 'collections' ? 'تسجيل تحصيل' : section === 'dues' ? 'إضافة مستحق' : 'طلب جديد'}</Button>}{role === 'grocery' && section === 'orders' && <Button onClick={() => setShowForm(v => !v)} className="gap-2"><Plus className="size-4" />طلب جديد</Button>}</div>
           {section === 'overview' && <Overview role={role} totalSales={totalSales} orders={orders} products={products} customers={customers} suppliers={suppliers} lowStock={lowStock} totalDue={totalDue} supplierDue={supplierDue} onViewOrders={() => setSection('orders')} />}
           {section === 'products' && <ProductsView role={role} products={filteredProducts} query={query} setQuery={setQuery} showForm={showForm && canManage} busy={busy} onAdd={addProduct} onCancel={() => setShowForm(false)} />}
           {section === 'orders' && <OrdersView role={role} orders={orders} products={products} customers={customers} showForm={showForm && (canManage || role === 'grocery')} busy={busy} onAdd={addOrder} onCancel={() => setShowForm(false)} />}
           {section === 'customers' && <CustomersView role={role} customers={customers} showForm={showForm && canManage} busy={busy} onAdd={addCustomer} onCancel={() => setShowForm(false)} />}
           {section === 'suppliers' && <SuppliersView suppliers={suppliers} showForm={showForm && canManage} busy={busy} onAdd={addSupplier} onCancel={() => setShowForm(false)} />}
+          {section === 'collections' && <CollectionsView collections={collections} customers={customers} showForm={showForm && canManage} busy={busy} onAdd={addCollection} onCancel={() => setShowForm(false)} />}
+          {section === 'dues' && <SupplierDuesView dues={supplierDues} suppliers={suppliers} showForm={showForm && canManage} busy={busy} onAdd={addSupplierDue} onCancel={() => setShowForm(false)} />}
           {section === 'inventory' && <RecordsCard count={products.length} icon={Boxes} title="متابعة المخزون" detail="الأرصدة الفعلية للأصناف وحدود إعادة الطلب." headers={['الصنف', 'رمز الصنف', 'الرصيد', 'حد التنبيه', 'الحالة']} rows={products.map(p => [p.name, p.sku || '—', `${p.stock} ${p.unit}`, `${p.minStock} ${p.unit}`, Number(p.stock) <= Number(p.minStock) ? 'يحتاج إعادة طلب' : 'متوفر'])} />}
-          {section === 'reports' && <ReportsView role={role} orders={orders} products={products} customers={customers} suppliers={suppliers} totalSales={totalSales} totalDue={totalDue} supplierDue={supplierDue} />}
+          {section === 'reports' && <ReportsView role={role} orders={orders} products={products} customers={customers} suppliers={suppliers} collections={collections} supplierDues={supplierDues} totalSales={totalSales} totalDue={totalDue} supplierDue={supplierDue} />}
         </div>
       </main>
     </div>
@@ -220,7 +268,11 @@ function CustomersView({ role, customers, showForm, busy, onAdd, onCancel }: { r
 
 function SuppliersView({ suppliers, showForm, busy, onAdd, onCancel }: { suppliers: SuppliersRow[]; showForm: boolean; busy: boolean; onAdd: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) { return <>{showForm && <SupplierForm busy={busy} onSubmit={onAdd} onCancel={onCancel} />}<RecordsCard count={suppliers.length} icon={Factory} title="الموردون والمصانع" detail="بيانات الموردين والمستحقات المحفوظة في الحساب." headers={['المورد', 'الهاتف', 'التخصص', 'المستحقات']} rows={suppliers.map(s => [s.name, s.phone || '—', s.category || '—', money(s.balance)])} /></> }
 
-function ReportsView({ role, orders, products, customers, suppliers, totalSales, totalDue, supplierDue }: { role: Role; orders: OrdersRow[]; products: ProductsRow[]; customers: CustomersRow[]; suppliers: SuppliersRow[]; totalSales: number; totalDue: number; supplierDue: number }) { return <div className="space-y-5"><ReadOnlyMessage text={role === 'admin' ? 'ملخص تشغيلي مبني على البيانات المحفوظة — لا توجد عمليات مالية مدفوعة أو اشتراكات.' : 'التقارير للعرض فقط في النسخة التجريبية، ولا تسمح بتعديل أي بيانات مالية.'} /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{[{ label: 'المبيعات', value: money(totalSales), icon: Wallet }, { label: 'عدد الطلبات', value: orders.length.toLocaleString('ar-YE'), icon: ClipboardList }, { label: 'مديونية العملاء', value: money(totalDue), icon: Users }, { label: role === 'supplier' ? 'مستحقات الموردين' : 'الموردون', value: role === 'supplier' ? money(supplierDue) : suppliers.length.toLocaleString('ar-YE'), icon: Factory }].map(item => <Card key={item.label}><CardContent className="p-5"><item.icon className="size-5 text-primary" /><p className="mt-4 text-sm text-muted-foreground">{item.label}</p><p className="mt-1 text-xl font-bold">{item.value}</p></CardContent></Card>)}</div><RecordsCard count={products.length} icon={FileBarChart} title="مؤشرات الأصناف" detail="نظرة تشغيلية على الأصناف الحالية." headers={['إجمالي الأصناف', 'أصناف منخفضة', 'العملاء', 'حالة البيانات']} rows={[[products.length.toLocaleString('ar-YE'), products.filter(p => Number(p.stock) <= Number(p.minStock)).length.toLocaleString('ar-YE'), customers.length.toLocaleString('ar-YE'), 'بيانات حقيقية محفوظة']]} /></div> }
+function CollectionsView({ collections, customers, showForm, busy, onAdd, onCancel }: { collections: CollectionsRow[]; customers: CustomersRow[]; showForm: boolean; busy: boolean; onAdd: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) { return <>{showForm && <CollectionForm customers={customers} busy={busy} onSubmit={onAdd} onCancel={onCancel} />}<RecordsCard count={collections.length} icon={ArrowDownLeft} title="سجل التحصيلات" detail="كل عملية تحصيل محفوظة فعلياً مع طريقة السداد والملاحظات." headers={['البقالة', 'المبلغ', 'طريقة السداد', 'التاريخ', 'ملاحظات']} rows={collections.map(item => [item.customerName, money(item.amount), item.paymentMethod, new Date(item.createdAt).toLocaleDateString('ar-YE'), item.notes || '—'])} /></> }
+
+function SupplierDuesView({ dues, suppliers, showForm, busy, onAdd, onCancel }: { dues: SupplierDuesRow[]; suppliers: SuppliersRow[]; showForm: boolean; busy: boolean; onAdd: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) { return <>{showForm && <SupplierDueForm suppliers={suppliers} busy={busy} onSubmit={onAdd} onCancel={onCancel} />}<RecordsCard count={dues.length} icon={Wallet} title="العمولات ومستحقات الموردين" detail="سجل مالي تشغيلي للعرض والمتابعة، دون دفع إلكتروني." headers={['المورد', 'المبلغ', 'الحالة', 'التاريخ', 'ملاحظات']} rows={dues.map(item => [item.supplierName, money(item.amount), item.status, new Date(item.createdAt).toLocaleDateString('ar-YE'), item.notes || '—'])} /></> }
+
+function ReportsView({ role, orders, products, customers, suppliers, collections, supplierDues, totalSales, totalDue, supplierDue }: { role: Role; orders: OrdersRow[]; products: ProductsRow[]; customers: CustomersRow[]; suppliers: SuppliersRow[]; collections: CollectionsRow[]; supplierDues: SupplierDuesRow[]; totalSales: number; totalDue: number; supplierDue: number }) { const collectedTotal = collections.reduce((sum, item) => sum + Number(item.amount), 0); const paidDues = supplierDues.filter(item => item.status === 'مدفوع').reduce((sum, item) => sum + Number(item.amount), 0); return <div className="space-y-5"><ReadOnlyMessage text={role === 'admin' ? 'ملخص تشغيلي مبني على البيانات المحفوظة — لا توجد عمليات مالية مدفوعة أو اشتراكات.' : 'التقارير للعرض فقط في النسخة التجريبية، ولا تسمح بتعديل أي بيانات مالية.'} /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">{[{ label: 'المبيعات', value: money(totalSales), icon: Wallet }, { label: 'التحصيلات', value: money(collectedTotal), icon: ArrowDownLeft }, { label: 'عدد الطلبات', value: orders.length.toLocaleString('ar-YE'), icon: ClipboardList }, { label: 'مديونية العملاء', value: money(totalDue), icon: Users }, { label: role === 'supplier' ? 'المستحقات' : 'المستحقات القائمة', value: role === 'supplier' ? money(supplierDue) : money(Math.max(0, supplierDue - paidDues)), icon: Factory }].map(item => <Card key={item.label}><CardContent className="p-5"><item.icon className="size-5 text-primary" /><p className="mt-4 text-sm text-muted-foreground">{item.label}</p><p className="mt-1 text-xl font-bold">{item.value}</p></CardContent></Card>)}</div><RecordsCard count={products.length} icon={FileBarChart} title="مؤشرات الأصناف" detail="نظرة تشغيلية على الأصناف الحالية." headers={['إجمالي الأصناف', 'أصناف منخفضة', 'العملاء', 'التحصيلات', 'حالة البيانات']} rows={[[products.length.toLocaleString('ar-YE'), products.filter(p => Number(p.stock) <= Number(p.minStock)).length.toLocaleString('ar-YE'), customers.length.toLocaleString('ar-YE'), money(collectedTotal), 'بيانات حقيقية محفوظة']]} /></div> }
 
 function ProductForm({ busy, onSubmit, onCancel }: { busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) { return <Card className="mb-5 border-primary/20"><CardContent className="p-5"><h2 className="mb-4 font-semibold">صنف جديد</h2><form onSubmit={onSubmit} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Field label="اسم الصنف"><Input name="name" required placeholder="مثال: أرز بسمتي" /></Field><Field label="رمز الصنف"><Input name="sku" placeholder="اختياري" /></Field><Field label="التصنيف"><Input name="category" placeholder="مواد غذائية" /></Field><Field label="وحدة البيع"><Input name="unit" defaultValue="كرتون" required /></Field><Field label="سعر البيع"><Input name="price" type="number" min="0" step="0.01" required placeholder="0" /></Field><Field label="الرصيد الحالي"><Input name="stock" type="number" min="0" step="1" required placeholder="0" /></Field><Field label="حد التنبيه"><Input name="minStock" type="number" min="0" step="1" defaultValue="5" required /></Field><FormActions busy={busy} onCancel={onCancel} label="حفظ الصنف" /></form></CardContent></Card> }
 function CustomerForm({ busy, onSubmit, onCancel }: { busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) { return <Card className="mb-5 border-primary/20"><CardContent className="p-5"><h2 className="mb-4 font-semibold">إضافة بقالة / عميل</h2><form onSubmit={onSubmit} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Field label="اسم البقالة"><Input name="name" required placeholder="اسم المتجر" /></Field><Field label="رقم الهاتف"><Input name="phone" type="tel" placeholder="اختياري" /></Field><Field label="المنطقة"><Input name="area" placeholder="المديرية / الحي" /></Field><FormActions busy={busy} onCancel={onCancel} label="حفظ العميل" /></form></CardContent></Card> }
